@@ -1,0 +1,480 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MOUNT_BASE="$HOME/SharePoint"
+VFS_CACHE_MODE="full"
+RCLONE_CONF="$(rclone config file 2>/dev/null | tail -1)"
+TOKEN_FILE="$HOME/.config/rclone/sp-token.json"
+SCOPES="Files.Read Files.ReadWrite Files.Read.All Files.ReadWrite.All Sites.Read.All offline_access"
+
+usage() {
+    cat <<'EOF'
+Usage:
+  sp <sharepoint-url>              Mount a SharePoint site
+  sp -l, --list                    List active SharePoint mounts
+  sp --unmount <path>              Unmount and remove config for a mount path
+  sp -h, --help                    Show this help message
+
+Mount a SharePoint site's document libraries to ~/SharePoint/<site-name>/.
+All folders (including Teams channel folders) appear inside the mount.
+
+Examples:
+  sp "https://contoso.sharepoint.com/:f:/s/Engineering/abc123?e=xyz"
+  sp "https://contoso.sharepoint.com/sites/Engineering"
+  sp -l
+  sp --unmount ~/SharePoint/tenant-ILMN/Documents
+
+Supported URL formats:
+  - Sharing links:  https://<tenant>.sharepoint.com/:f:/s/<site>/...
+  - Direct site:    https://<tenant>.sharepoint.com/sites/<site>
+EOF
+    exit 0
+}
+
+[[ $# -lt 1 ]] && { usage; }
+
+list_mounts() {
+    local found=false
+    while IFS= read -r line; do
+        [[ -z "$line" ]] && continue
+        local remote mount_point
+        remote=$(echo "$line" | awk '{print $1}' | sed 's/:$//')
+        mount_point=$(echo "$line" | awk '{print $3}')
+        if [[ "$mount_point" == "$MOUNT_BASE"/* ]]; then
+            found=true
+            printf "  %-40s  %s\n" "$remote" "$mount_point"
+        fi
+    done < <(mount | grep 'fuse.rclone')
+
+    if [[ "$found" == false ]]; then
+        echo "No active SharePoint mounts."
+    fi
+}
+
+parse_url() {
+    local url="$1"
+    IS_SHARING_LINK=false
+
+    if [[ "$url" =~ https://([^.]+)\.sharepoint\.com ]]; then
+        TENANT="${BASH_REMATCH[1]}"
+    else
+        echo "Error: Could not extract tenant from URL." >&2
+        exit 1
+    fi
+
+    # Sharing links have /:type:/s/site/ pattern
+    if [[ "$url" =~ sharepoint\.com/:[a-z]:/s/([^/?]+) ]]; then
+        SITE_NAME="${BASH_REMATCH[1]}"
+        IS_SHARING_LINK=true
+        SHARING_URL="$url"
+    elif [[ "$url" =~ sharepoint\.com/sites/([^/?]+) ]]; then
+        SITE_NAME="${BASH_REMATCH[1]}"
+    else
+        echo "Error: Could not extract site name from URL." >&2
+        exit 1
+    fi
+
+    SITE_URL="https://${TENANT}.sharepoint.com/sites/${SITE_NAME}"
+}
+
+resolve_sharing_link() {
+    local encoded
+    encoded=$(python3 -I -c "
+import base64, sys
+url = sys.argv[1]
+encoded = base64.urlsafe_b64encode(url.encode()).decode().rstrip('=')
+print('u!' + encoded)
+" "$SHARING_URL")
+
+    local response
+    response=$(curl -sS -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+        "https://graph.microsoft.com/v1.0/shares/${encoded}/driveItem")
+
+    SHARE_FOLDER_NAME=$(echo "$response" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('name',''))")
+    SHARE_DRIVE_ID=$(echo "$response" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('parentReference',{}).get('driveId',''))")
+    SHARE_ITEM_ID=$(echo "$response" | python3 -I -c "import sys,json; print(json.load(sys.stdin).get('id',''))")
+    local is_folder
+    is_folder=$(echo "$response" | python3 -I -c "import sys,json; print('folder' in json.load(sys.stdin))")
+
+    if [[ -z "$SHARE_FOLDER_NAME" || -z "$SHARE_DRIVE_ID" ]]; then
+        echo "Error: Could not resolve sharing link." >&2
+        echo "$response" >&2
+        exit 1
+    fi
+
+    if [[ "$is_folder" != "True" ]]; then
+        echo "Error: Sharing link does not point to a folder." >&2
+        exit 1
+    fi
+}
+
+get_access_token() {
+    # First try the token file
+    if [[ -f "$TOKEN_FILE" ]]; then
+        local token
+        token=$(python3 -I -c "
+import sys, json
+with open(sys.argv[1]) as f:
+    t = json.load(f)
+print(t.get('access_token', ''))
+" "$TOKEN_FILE" 2>/dev/null) || true
+
+        if [[ -n "$token" ]]; then
+            local status
+            status=$(curl -sS -o /dev/null -w "%{http_code}" \
+                -H "Authorization: Bearer ${token}" \
+                "https://graph.microsoft.com/v1.0/me/drive") || true
+            if [[ "$status" == "200" ]]; then
+                ACCESS_TOKEN="$token"
+                return 0
+            fi
+        fi
+    fi
+
+    # Fall back to any existing rclone sp- remote
+    local token=""
+    token=$(rclone config dump 2>/dev/null | python3 -I -c "
+import sys, json
+cfg = json.load(sys.stdin)
+for name, vals in cfg.items():
+    if name.startswith('sp-') and 'token' in vals:
+        t = json.loads(vals['token'])
+        if t.get('access_token'):
+            print(t['access_token'])
+            break
+" 2>/dev/null) || true
+
+    if [[ -n "$token" ]]; then
+        local status
+        status=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${token}" \
+            "https://graph.microsoft.com/v1.0/me/drive") || true
+        if [[ "$status" == "200" ]]; then
+            ACCESS_TOKEN="$token"
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
+get_raw_token_json() {
+    if [[ -f "$TOKEN_FILE" ]]; then
+        cat "$TOKEN_FILE"
+        return 0
+    fi
+
+    rclone config dump 2>/dev/null | python3 -I -c "
+import sys, json
+cfg = json.load(sys.stdin)
+for name, vals in cfg.items():
+    if name.startswith('sp-') and 'token' in vals:
+        print(vals['token'])
+        break
+" 2>/dev/null
+}
+
+ensure_auth() {
+    if get_access_token; then
+        return 0
+    fi
+
+    echo "==> No valid token found. Setting up authentication..."
+    echo "    A browser window will open for Microsoft sign-in."
+    echo ""
+
+    # rclone authorize sends status/auth URLs to stderr (user sees them)
+    # and the token JSON to stdout (we capture it via temp file).
+    local auth_tmp
+    auth_tmp=$(mktemp)
+    rclone authorize "onedrive" > "$auth_tmp" || true
+    local auth_output
+    auth_output=$(<"$auth_tmp")
+    rm -f "$auth_tmp"
+
+    # Extract the JSON token object from stdout
+    local token_json
+    token_json=$(echo "$auth_output" | python3 -I -c "
+import sys, json
+lines = sys.stdin.read()
+start = lines.find('{')
+if start == -1:
+    sys.exit(1)
+blob = lines[start:]
+depth = 0
+for i, c in enumerate(blob):
+    if c == '{': depth += 1
+    elif c == '}': depth -= 1
+    if depth == 0:
+        blob = blob[:i+1]
+        break
+t = json.loads(blob)
+if not t.get('access_token'):
+    sys.exit(1)
+print(blob)
+" 2>/dev/null)
+
+    if [[ -z "$token_json" ]]; then
+        echo "Error: Could not extract token from rclone authorize output." >&2
+        exit 1
+    fi
+
+    # Store the token as a plain JSON file
+    mkdir -p "$(dirname "$TOKEN_FILE")"
+    echo "$token_json" > "$TOKEN_FILE"
+    chmod 600 "$TOKEN_FILE"
+
+    if ! get_access_token; then
+        echo "Error: Token was obtained but Graph API rejected it." >&2
+        exit 1
+    fi
+
+    echo "==> Authentication successful."
+}
+
+write_remote_config() {
+    local name="$1"
+    local drive_id="$2"
+    local token_json="$3"
+
+    python3 -I -c "
+import sys, configparser, os
+
+conf_path = sys.argv[1]
+section = sys.argv[2]
+
+config = configparser.ConfigParser()
+if os.path.exists(conf_path):
+    config.read(conf_path)
+
+if config.has_section(section):
+    config.remove_section(section)
+
+config.add_section(section)
+config.set(section, 'type', 'onedrive')
+config.set(section, 'drive_type', 'documentLibrary')
+config.set(section, 'drive_id', sys.argv[3])
+config.set(section, 'token', sys.argv[4])
+config.set(section, 'access_scopes', sys.argv[5])
+
+with open(conf_path, 'w') as f:
+    config.write(f)
+" "$RCLONE_CONF" "$name" "$drive_id" "$token_json" "$SCOPES"
+}
+
+mount_one() {
+    local remote_name="$1"
+    local drive_id="$2"
+    local subpath="$3"
+    local mount_point="$4"
+    local log_file="$5"
+
+    local raw_token
+    raw_token=$(get_raw_token_json)
+
+    if mountpoint -q "$mount_point" 2>/dev/null; then
+        echo "    Already mounted at ${mount_point}"
+        return 0
+    fi
+
+    write_remote_config "$remote_name" "$drive_id" "$raw_token"
+
+    echo "    Verifying access..."
+    local listing
+    listing=$(timeout 30 rclone lsd "${remote_name}:${subpath}" 2>/dev/null) || true
+    if [[ -z "$listing" ]]; then
+        echo "    Warning: could not list ${remote_name}:${subpath} — check permissions"
+        return 1
+    fi
+
+    local folder_count
+    folder_count=$(echo "$listing" | wc -l)
+    echo "    Found ${folder_count} top-level folders"
+
+    if [[ -d "$mount_point" ]]; then
+        fusermount -u "$mount_point" 2>/dev/null || true
+    fi
+
+    mkdir -p "$mount_point"
+
+    echo "    Mounting -> ${mount_point}"
+    rclone mount "${remote_name}:${subpath}" "$mount_point" \
+        --vfs-cache-mode "$VFS_CACHE_MODE" \
+        --daemon \
+        --allow-non-empty \
+        --log-file="$log_file" \
+        --log-level INFO
+
+    sleep 2
+    if mountpoint -q "$mount_point" 2>/dev/null; then
+        echo "    Mounted successfully."
+    else
+        echo "    Warning: mount may still be starting. Check ${log_file}"
+    fi
+}
+
+discover_and_mount() {
+    local mount_dir="${MOUNT_BASE}/${SITE_NAME}"
+
+    echo "==> SharePoint Site: ${SITE_URL}"
+    echo "==> Tenant: ${TENANT}"
+    echo "==> Site: ${SITE_NAME}"
+    echo ""
+
+    ensure_auth
+
+    # If it's a sharing link, resolve it and mount just that folder
+    if [[ "$IS_SHARING_LINK" == true ]]; then
+        echo ""
+        echo "==> Resolving sharing link..."
+        resolve_sharing_link
+
+        echo "    Folder: ${SHARE_FOLDER_NAME}"
+        echo "    Drive ID: ${SHARE_DRIVE_ID}"
+
+        local remote_name="sp-${SITE_NAME}-${SHARE_FOLDER_NAME}"
+        local folder_mount="${mount_dir}/${SHARE_FOLDER_NAME}"
+        local log_file="${mount_dir}/${SHARE_FOLDER_NAME}.log"
+
+        mkdir -p "$mount_dir"
+        mount_one "$remote_name" "$SHARE_DRIVE_ID" "$SHARE_FOLDER_NAME" "$folder_mount" "$log_file"
+
+        echo ""
+        echo "==> Done. Mounted at ${folder_mount}/"
+        ls -la "$folder_mount"/
+        return
+    fi
+
+    # Otherwise, mount all document libraries on the site
+    echo ""
+    echo "==> Resolving site..."
+
+    local site_response
+    site_response=$(curl -sS -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+        "https://graph.microsoft.com/v1.0/sites/${TENANT}.sharepoint.com:/sites/${SITE_NAME}")
+
+    local site_id
+    site_id=$(echo "$site_response" | python3 -I -c "import sys,json; d=json.load(sys.stdin); print(d.get('id',''))")
+    local site_display
+    site_display=$(echo "$site_response" | python3 -I -c "import sys,json; d=json.load(sys.stdin); print(d.get('displayName',''))")
+
+    if [[ -z "$site_id" ]]; then
+        echo "Error: Could not resolve site. Check the URL and your permissions." >&2
+        echo "$site_response" >&2
+        exit 1
+    fi
+
+    echo "    ${site_display} (${site_id})"
+    echo "==> Discovering document libraries..."
+
+    local drives_json
+    drives_json=$(curl -sS -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+        "https://graph.microsoft.com/v1.0/sites/${site_id}/drives")
+
+    local drive_info
+    drive_info=$(echo "$drives_json" | python3 -I -c "
+import sys, json
+data = json.load(sys.stdin)
+for drive in data.get('value', []):
+    name = drive.get('name', 'unknown').replace(' ', '_')
+    did = drive.get('id', '')
+    print(f'{name}\t{did}')
+")
+
+    if [[ -z "$drive_info" ]]; then
+        echo "No document libraries found."
+        exit 0
+    fi
+
+    mkdir -p "$mount_dir"
+
+    while IFS=$'\t' read -r lib_name drive_id; do
+        [[ -z "$lib_name" || -z "$drive_id" ]] && continue
+
+        echo ""
+        echo "==> Library: ${lib_name}"
+        echo "    Drive ID: ${drive_id}"
+
+        mount_one "sp-${SITE_NAME}-${lib_name}" "$drive_id" "" \
+            "${mount_dir}/${lib_name}" "${mount_dir}/${lib_name}.log"
+    done <<< "$drive_info"
+
+    echo ""
+    echo "==> Done. Libraries mounted under ${mount_dir}/"
+    ls -la "$mount_dir"/
+}
+
+unmount_path() {
+    local target
+    target="$(realpath -m "$1")"
+
+    # Collect all mount points under (or equal to) target
+    local mounts=()
+    while IFS= read -r mnt; do
+        [[ -z "$mnt" ]] && continue
+        if [[ "$mnt" == "$target" || "$mnt" == "$target"/* ]]; then
+            mounts+=("$mnt")
+        fi
+    done < <(mount | grep 'fuse.rclone' | awk '{print $3}')
+
+    if [[ ${#mounts[@]} -eq 0 ]]; then
+        echo "No rclone mounts found at or under ${target}"
+        exit 1
+    fi
+
+    for mnt in "${mounts[@]}"; do
+        # Find the rclone remote name from the mount table
+        local remote_name
+        remote_name=$(mount | grep "fuse.rclone" | grep " ${mnt} " | awk '{print $1}' | sed 's/:$//')
+
+        echo "==> Unmounting ${mnt}"
+        fusermount -u "$mnt" 2>/dev/null || fusermount -uz "$mnt" 2>/dev/null || {
+            echo "    Warning: could not unmount ${mnt}" >&2
+            continue
+        }
+        echo "    Unmounted."
+
+        # Remove the rclone remote config
+        if [[ -n "$remote_name" ]]; then
+            echo "    Removing rclone remote '${remote_name}'"
+            rclone config delete "$remote_name" 2>/dev/null || true
+        fi
+
+        # Remove mount directory and its log file
+        local log_file="${mnt}.log"
+        rm -rf "$mnt" && echo "    Removed ${mnt}" || true
+        rm -f "$log_file" 2>/dev/null && [[ ! -e "$log_file" ]] && echo "    Removed ${log_file}" || true
+    done
+
+    # Remove parent site directory if now empty
+    local parent
+    parent="$(dirname "${mounts[0]}")"
+    if [[ "$parent" == "$MOUNT_BASE"/* || "$parent" == "$MOUNT_BASE" ]]; then
+        rmdir "$parent" 2>/dev/null && echo "==> Removed ${parent}" || true
+    fi
+
+    echo "==> Done."
+}
+
+# --- Main ---
+
+case "$1" in
+    -h|--help)
+        usage
+        ;;
+    -l|--list)
+        list_mounts
+        ;;
+    --unmount)
+        [[ $# -lt 2 ]] && { echo "Error: --unmount requires a path." >&2; usage; }
+        unmount_path "$2"
+        ;;
+    -*)
+        echo "Error: Unknown option '$1'" >&2
+        usage
+        ;;
+    *)
+        parse_url "$1"
+        discover_and_mount
+        ;;
+esac
