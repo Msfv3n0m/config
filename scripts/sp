@@ -12,7 +12,7 @@ usage() {
 Usage:
   sp <sharepoint-url>              Mount a SharePoint site
   sp -l, --list                    List active SharePoint mounts
-  sp --unmount <path>              Unmount and remove config for a mount path
+  sp -u, --unmount <path>          Unmount and remove config for a mount path
   sp -h, --help                    Show this help message
 
 Mount a SharePoint site's document libraries to ~/SharePoint/<site-name>/.
@@ -465,7 +465,7 @@ case "$1" in
     -l|--list)
         list_mounts
         ;;
-    --unmount)
+    -u|--unmount)
         [[ $# -lt 2 ]] && { echo "Error: --unmount requires a path." >&2; usage; }
         unmount_path "$2"
         ;;
