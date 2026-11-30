@@ -174,6 +174,59 @@ for name, vals in cfg.items():
 " 2>/dev/null
 }
 
+create_service() {
+    local remote_name="$1"
+    local subpath="$2"
+    local mount_point="$3"
+    local log_file="$4"
+
+    local service_dir="$HOME/.config/systemd/user"
+    local service_name="sp-${remote_name}.service"
+    local service_file="${service_dir}/${service_name}"
+    local rclone_bin
+    rclone_bin="$(command -v rclone)"
+
+    mkdir -p "$service_dir"
+
+    cat > "$service_file" <<UNIT
+[Unit]
+Description=SharePoint mount: ${remote_name}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/bin/mkdir -p ${mount_point}
+ExecStart=${rclone_bin} mount ${remote_name}:${subpath} ${mount_point} --vfs-cache-mode ${VFS_CACHE_MODE} --allow-non-empty --log-file=${log_file} --log-level INFO
+ExecStop=/bin/fusermount -u ${mount_point}
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
+UNIT
+
+    systemctl --user daemon-reload
+    systemctl --user enable "$service_name" 2>/dev/null || true
+    loginctl enable-linger "$USER" 2>/dev/null || true
+    echo "    Persisted as systemd service: ${service_name}"
+}
+
+remove_service() {
+    local remote_name="$1"
+
+    local service_name="sp-${remote_name}.service"
+    local service_file="$HOME/.config/systemd/user/${service_name}"
+
+    if [[ -f "$service_file" ]]; then
+        systemctl --user stop "$service_name" 2>/dev/null || true
+        systemctl --user disable "$service_name" 2>/dev/null || true
+        rm -f "$service_file"
+        systemctl --user daemon-reload
+        echo "    Removed systemd service: ${service_name}"
+    fi
+}
+
 ensure_auth() {
     if get_access_token; then
         return 0
@@ -311,6 +364,8 @@ mount_one() {
     else
         echo "    Warning: mount may still be starting. Check ${log_file}"
     fi
+
+    create_service "$remote_name" "$subpath" "$mount_point" "$log_file"
 }
 
 discover_and_mount() {
@@ -434,8 +489,9 @@ unmount_path() {
         }
         echo "    Unmounted."
 
-        # Remove the rclone remote config
+        # Remove the rclone remote config and systemd service
         if [[ -n "$remote_name" ]]; then
+            remove_service "$remote_name"
             echo "    Removing rclone remote '${remote_name}'"
             rclone config delete "$remote_name" 2>/dev/null || true
         fi
