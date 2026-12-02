@@ -8,7 +8,7 @@
 )
 
 (defalias
-  pst (cmd wtype -- "$(wl-paste)")
+  pst (cmd /usr/bin/kanata/type-clipboard.sh)
 )
 
 (defsrc

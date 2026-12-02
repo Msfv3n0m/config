@@ -9,6 +9,7 @@ curl -fSL -o /tmp/kanata.zip https://github.com/jtroo/kanata/releases/download/v
 unzip -o /tmp/kanata.zip -d /tmp/kanata-extract
 sudo mv /tmp/kanata-extract/kanata_linux_x64 /usr/bin/kanata/
 sudo cp "$SCRIPT_DIR/kanata.kbd" /usr/bin/kanata/
+sudo cp "$SCRIPT_DIR/type-clipboard.sh" /usr/bin/kanata/
 sudo cp "$SCRIPT_DIR/kanata.service" /etc/systemd/system/kanata.service
 rm -rf /tmp/kanata.zip /tmp/kanata-extract
 sudo systemctl daemon-reload
