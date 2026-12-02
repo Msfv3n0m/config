@@ -19,8 +19,8 @@
   tab  q    w    e    r    t    y    u    i    o    p    [    ]    \
   caps a    s    d    f    g    h    j    k    l    ;    '    ret
   lsft z    x    c    v    b    n    m    ,    .    /    rsft
-  lctl lmet lalt           (tap-hold $tap-time $hold-time spc (layer-while-held movement))
-            ralt rmet rctl
+  lctl lmet (tap-hold $tap-time $hold-time lalt (layer-while-held movement))
+            spc            ralt rmet rctl
 )
 
 (deflayer movement
@@ -28,5 +28,5 @@
   tab  q    w    end    r    t    y    u    i    o    p    [    ]    \
   caps home    s    d    f    g    left    down    up    right    ;    '    ret
   lsft z    x    c    v    b    n    m    ,    .    /    rsft
-  lctl lmet lalt             _            ralt rmet rctl
+  lctl lmet _               spc            ralt rmet rctl
 )
