@@ -17,7 +17,7 @@ if command -v fdfind &>/dev/null && ! command -v fd &>/dev/null; then
 fi
 
 echo "=== Installing Neovim (stable from GitHub releases) ==="
-NVIM_VERSION="v0.10.4"
+NVIM_VERSION="v0.11.2"
 curl -fLo /tmp/nvim-linux-x86_64.tar.gz \
   "https://github.com/neovim/neovim/releases/download/${NVIM_VERSION}/nvim-linux-x86_64.tar.gz"
 sudo rm -rf /opt/nvim
