@@ -44,6 +44,10 @@ echo "=== Cloning LazyVim starter ==="
 git clone https://github.com/LazyVim/starter ~/.config/nvim
 rm -rf ~/.config/nvim/.git
 
+echo "=== Applying custom configs ==="
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cp -v "$SCRIPT_DIR/lazyvim/lua/config/keymaps.lua" ~/.config/nvim/lua/config/keymaps.lua
+
 echo ""
 echo "=== Done ==="
 echo "Neovim $(nvim --version | head -1)"
