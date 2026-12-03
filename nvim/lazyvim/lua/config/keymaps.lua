@@ -12,6 +12,8 @@ map("n", "<leader>tt", function()
   vim.cmd("tabnew | terminal")
 end, { desc = "Terminal (new tab)" })
 
+map("t", "jk", [[<C-\><C-n>]], { desc = "Exit terminal mode" })
+
 vim.api.nvim_create_autocmd("TermOpen", {
   callback = function()
     vim.cmd("startinsert")
