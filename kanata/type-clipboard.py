@@ -70,6 +70,8 @@ VK_LSHIFT = 0xA0
 VK_RSHIFT = 0xA1
 VK_LWIN = 0x5B
 VK_RWIN = 0x5C
+VK_RETURN = 0x0D
+VK_TAB = 0x09
 
 
 def release_modifiers():
@@ -87,17 +89,29 @@ def release_modifiers():
         user32.SendInput(len(events), ctypes.byref(arr), ctypes.sizeof(INPUT))
 
 
+VK_MAP = {'\n': VK_RETURN, '\r': VK_RETURN, '\t': VK_TAB}
+
+
 def type_text(text):
     release_modifiers()
+    text = text.replace('\r\n', '\n')
     events = []
     for char in text:
-        code = ord(char)
-        down = INPUT(type=INPUT_KEYBOARD)
-        down.ki.wScan = code
-        down.ki.dwFlags = KEYEVENTF_UNICODE
-        up = INPUT(type=INPUT_KEYBOARD)
-        up.ki.wScan = code
-        up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+        vk = VK_MAP.get(char)
+        if vk:
+            down = INPUT(type=INPUT_KEYBOARD)
+            down.ki.wVk = vk
+            up = INPUT(type=INPUT_KEYBOARD)
+            up.ki.wVk = vk
+            up.ki.dwFlags = KEYEVENTF_KEYUP
+        else:
+            code = ord(char)
+            down = INPUT(type=INPUT_KEYBOARD)
+            down.ki.wScan = code
+            down.ki.dwFlags = KEYEVENTF_UNICODE
+            up = INPUT(type=INPUT_KEYBOARD)
+            up.ki.wScan = code
+            up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
         events.extend([down, up])
     if events:
         arr = (INPUT * len(events))(*events)
