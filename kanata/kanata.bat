@@ -1,1 +1,1 @@
-start C:\Users\%username%\Documents\kanata\kanata_windows_gui_winIOv2_x64.exe --cfg C:\Users\%username%\Documents\kanata\kanata.kbd
+start C:\Users\%username%\Documents\kanata\kanata_windows_gui_winIOv2_cmd_allowed_x64.exe --cfg C:\Users\%username%\Documents\kanata\kanata.kbd

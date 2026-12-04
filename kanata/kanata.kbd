@@ -1,14 +1,18 @@
 ;; This Kanata config does the following:
 ;; 1. Uses QWERTY as the default keyboard
 ;; 2. creates an arrow layer to make movement more vim-like
-;; 3. alt+p types clipboard contents (wayland)
+;; 3. alt+p types clipboard contents
+(defcfg
+  danger-enable-cmd yes
+)
+
 (defvar
   tap-time  200
   hold-time 200
 )
 
 (defalias
-  pst (cmd /usr/bin/kanata/type-clipboard.sh)
+  pst (cmd pythonw C:\Users\JaredBieker\Documents\kanata\type-clipboard.py)
 )
 
 (defsrc
